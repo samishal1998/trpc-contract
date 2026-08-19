@@ -39,7 +39,10 @@
     "check:fix": "biome check --write .",
     "typecheck": "tsc --noEmit",
     "test": "vitest --run",
-    "prepublishOnly": "bun run check && bun run typecheck && bun run test && bun run build"
+    "prepublishOnly": "bun run check && bun run typecheck && bun run test && bun run build",
+    "release:patch": "npm version patch && npm publish && git push --follow-tags",
+    "release:minor": "npm version minor && npm publish && git push --follow-tags",
+    "release:major": "npm version major && npm publish && git push --follow-tags"
   },
   "keywords": [
     "trpc",
@@ -71,11 +74,18 @@
     "zod": "^4.3.6"
   },
   "bin": {
-    "trpc-contract": "./dist/cli.mjs"
+    "trpc-contract": "dist/cli.mjs"
   },
   "peerDependenciesMeta": {
     "typescript": {
       "optional": true
     }
-  }
+  },
+  "author": "Sami Mishal <sami@housing.cloud>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/samishal1998/trpc-contract.git"
+  },
+  "homepage": "https://github.com/samishal1998/trpc-contract#readme",
+  "bugs": "https://github.com/samishal1998/trpc-contract/issues"
 }
