@@ -1,6 +1,6 @@
 {
   "name": "trpc-contract",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Contract-first routers for tRPC v11: declare procedures as data, type-check the server against the contract, and synthesize the client's router type without importing server code.",
   "license": "MIT",
   "type": "module",
