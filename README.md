@@ -25,13 +25,21 @@ In plain tRPC, `AppRouter` is `typeof appRouter` — the client's types are a *c
 
 It stays 100% tRPC: your procedures, middleware, context, auth, and adapters are untouched. The contract only describes wire shape; whether a procedure is public, protected, or audited remains a decision at the definition site. If you want a contract-first *framework*, look at [oRPC](https://orpc.dev) or [ts-rest](https://ts-rest.com) — this package is for teams with an existing tRPC codebase who want contracts without migrating.
 
+## Documentation
+
+- **This README:** the why, a quick start, the full guide and the API table.
+- **[Recipes and troubleshooting](./docs/recipes.md):** project layout, superjson, TanStack Query, subscriptions, CI gates, and a table of common errors and their fixes.
+- **[Changelog](./CHANGELOG.md):** what changed in each release.
+- **[Examples](./examples):** complete, tested code, including a client that talks to the server over HTTP without importing it.
+- **[`llms.txt`](./llms.txt) / [`llms-full.txt`](./llms-full.txt):** the same material for AI coding assistants. Both are also published in the npm package (`node_modules/trpc-contract/llms-full.txt`).
+
 ## Install
 
 ```sh
 bun add trpc-contract        # or npm/pnpm/yarn
 ```
 
-Peer dependencies: `@trpc/server@^11` and `zod@^4`.
+Peer dependencies: `@trpc/server@^11` and `zod@^4`. The generator also needs `typescript@^5.5`, an optional peer that's only used at dev time.
 
 ## Quick start
 
@@ -342,6 +350,10 @@ const { code, warnings, procedures } = generateContractSource({
 | `ContractRouterRecord<C, TMeta?>` | type | Router record derived from a contract |
 | `InferContractInputs<C>` / `InferContractOutputs<C>` | type | Wire input/output maps read directly off the contract |
 | `ProcedureContract` / `RouterContract` / `ContractType` | type | The contract shapes themselves |
+| `OutputViolation` | type | What `relaxContractOutputs` passes to `onViolation`: `{ path, error, value }` |
+| `ContractBuilder` / `ContractBuilderWithInput` / `ContractBuilderWithOutput` | type | The builder's states (`c`, after `.input()`, after `.output()`) |
+| `BuiltProcedureContract<T, I, O>` / `ProcedureContractOf<T, I, O>` / `ExtraOptions` | type | A built entry (with `.extraOptions`), the plain entry it equals, and what `.extraOptions` accepts |
+| `GenerateOptions` / `GenerateResult` / `ProcedureReport` / `SchemaLib` | type (`trpc-contract/generate`) | Generator options and results |
 | `generateContractSource(options)` | function (`trpc-contract/generate`) | Scan a router file and emit a contract module (see Guide §7) |
 | `trpc-contract generate <file>` | CLI | The same generator as a command: `--router`, `--flatten`, `--allow`, `--out`, `--tsconfig` |
 
