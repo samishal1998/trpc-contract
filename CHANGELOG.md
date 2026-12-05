@@ -4,6 +4,8 @@ Notable changes to `trpc-contract`. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-05
+
 ### Added
 
 - **`c` builder** for contract entries, mirroring tRPC's procedure chain: `c.input(i).output(o).query()` / `.mutation()` / `.subscription()`. Calling `c.output(o)` without `.input()` gives `z.void()` input. Each step returns a new builder, so partial chains can be reused as bases. `.extraOptions(extra)` gives the same result as `{ type, input, output, ...extra }`. The builder and plain object forms can be mixed in one contract.
@@ -53,7 +55,8 @@ Notable changes to `trpc-contract`. The format follows [Keep a Changelog](https:
   - `relaxContractOutputs`
   - the contract generator (`trpc-contract/generate`), with the `trpc-contract generate` CLI command
 
-[Unreleased]: https://github.com/samishal1998/trpc-contract/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/samishal1998/trpc-contract/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/samishal1998/trpc-contract/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/samishal1998/trpc-contract/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/samishal1998/trpc-contract/compare/d2fa6f1...v0.1.1
 [0.1.0]: https://github.com/samishal1998/trpc-contract/commit/d2fa6f1
