@@ -56,6 +56,114 @@ export function defineContract<const T extends RouterContract>(contract: T): T {
 }
 
 // ---------------------------------------------------------------------------
+// Builder: author entries with tRPC's chain shape
+// ---------------------------------------------------------------------------
+
+/** Extra entry fields; `type` / `input` / `output` are owned by the builder. */
+export type ExtraOptions = object & {
+  type?: never;
+  input?: never;
+  output?: never;
+};
+
+/** The plain `{ type, input, output }` entry a builder terminal produces. */
+export type ProcedureContractOf<
+  TType extends ContractType,
+  TInput extends z.ZodType,
+  TOutput extends z.ZodType,
+> = { readonly type: TType; readonly input: TInput; readonly output: TOutput };
+
+/**
+ * A built entry. `.extraOptions(extra)` returns a plain copy with `extra`
+ * merged in — the same object as `{ type, input, output, ...extra }`.
+ * (The method is non-enumerable, so spreading an entry never copies it.)
+ */
+export type BuiltProcedureContract<
+  TType extends ContractType,
+  TInput extends z.ZodType,
+  TOutput extends z.ZodType,
+> = ProcedureContractOf<TType, TInput, TOutput> & {
+  extraOptions<const E extends ExtraOptions>(
+    extra: E,
+  ): ProcedureContractOf<TType, TInput, TOutput> & E;
+};
+
+export interface ContractBuilderWithOutput<
+  TInput extends z.ZodType,
+  TOutput extends z.ZodType,
+> {
+  query(): BuiltProcedureContract<'query', TInput, TOutput>;
+  mutation(): BuiltProcedureContract<'mutation', TInput, TOutput>;
+  /** `output` is the shape of each yielded event, as in the plain form. */
+  subscription(): BuiltProcedureContract<'subscription', TInput, TOutput>;
+}
+
+export interface ContractBuilderWithInput<TInput extends z.ZodType> {
+  output<TOutput extends z.ZodType>(
+    schema: TOutput,
+  ): ContractBuilderWithOutput<TInput, TOutput>;
+}
+
+export interface ContractBuilder {
+  /** A contract has exactly one input, so `.input()` is offered once. */
+  input<TInput extends z.ZodType>(
+    schema: TInput,
+  ): ContractBuilderWithInput<TInput>;
+  /** Skipping `.input()` means `z.void()`. */
+  output<TOutput extends z.ZodType>(
+    schema: TOutput,
+  ): ContractBuilderWithOutput<z.ZodVoid, TOutput>;
+}
+
+function built<
+  TType extends ContractType,
+  TInput extends z.ZodType,
+  TOutput extends z.ZodType,
+>(
+  type: TType,
+  input: TInput,
+  output: TOutput,
+): BuiltProcedureContract<TType, TInput, TOutput> {
+  const entry = { type, input, output };
+  Object.defineProperty(entry, 'extraOptions', {
+    value: (extra: ExtraOptions) => ({ ...extra, type, input, output }),
+  });
+  return entry as BuiltProcedureContract<TType, TInput, TOutput>;
+}
+
+function withOutput<TInput extends z.ZodType, TOutput extends z.ZodType>(
+  input: TInput,
+  output: TOutput,
+): ContractBuilderWithOutput<TInput, TOutput> {
+  return {
+    query: () => built('query', input, output),
+    mutation: () => built('mutation', input, output),
+    subscription: () => built('subscription', input, output),
+  };
+}
+
+/**
+ * Builder for contract entries, mirroring tRPC's procedure chain. Every step
+ * returns a new builder, so partial chains are reusable bases:
+ *
+ * ```ts
+ * const byOrg = c.input(z.object({ orgId: z.string() }));
+ * export const contract = defineContract({
+ *   list: byOrg.output(z.array(item)).query(),
+ *   remove: byOrg.output(z.void()).mutation().extraOptions({ audit: true }),
+ *   health: c.output(z.literal('ok')).query(), // input defaults to z.void()
+ * });
+ * ```
+ *
+ * Schemas are stored as-is (no cloning), so `.input(contract.x.input)` on
+ * the server still passes {@link assertContractConformance}.
+ */
+export const c: ContractBuilder = {
+  input: (input) => ({ output: (output) => withOutput(input, output) }),
+  output: (output) => withOutput(z.void(), output),
+};
+
+// ---------------------------------------------------------------------------
 // Procedure / record / router type derivation
 // ---------------------------------------------------------------------------
 
@@ -239,14 +347,17 @@ function relaxNode(
   const result: Record<string, ProcedureContract | RouterContract> = {};
   for (const [key, value] of Object.entries(node)) {
     if (isProcedureContract(value)) {
-      result[key] = {
-        ...value,
-        output: relaxedSchema(
-          value.output,
-          [...path, key].join('.'),
-          onViolation,
-        ),
-      };
+      const output = relaxedSchema(
+        value.output,
+        [...path, key].join('.'),
+        onViolation,
+      );
+      // A builder entry's non-enumerable `.extraOptions` would be lost to a
+      // spread; such an entry has no other keys, so rebuild it instead.
+      result[key] =
+        'extraOptions' in value
+          ? built(value.type, value.input, output)
+          : { ...value, output };
     } else {
       result[key] = relaxNode(value, [...path, key], onViolation);
     }
@@ -259,11 +370,23 @@ function relaxedSchema(
   path: string,
   onViolation: (violation: OutputViolation) => void,
 ): z.ZodType {
-  return z.any().transform((value) => {
-    const result = schema.safeParse(value);
+  const settle = (
+    value: unknown,
+    result: { success: boolean; data?: unknown; error?: z.ZodError },
+  ) => {
     if (result.success) return result.data;
-    onViolation({ path, error: result.error, value });
+    onViolation({ path, error: result.error as z.ZodError, value });
     return value;
+  };
+  return z.any().transform((value) => {
+    // Stay sync so `.parse()` keeps working; zod throws $ZodAsyncError for
+    // schemas with async refinements/transforms, which take the async path.
+    try {
+      return settle(value, schema.safeParse(value));
+    } catch (error) {
+      if (!(error instanceof z.core.$ZodAsyncError)) throw error;
+      return schema.safeParseAsync(value).then((r) => settle(value, r));
+    }
   }) as unknown as z.ZodType;
 }
 
@@ -371,17 +494,12 @@ export function createContractRouterFactory<
   // biome-ignore lint/style/useNamingConvention: matches tRPC internals.
   _config: { $types: { meta: TMeta; transformer: TTransformer } };
 }) {
-  return function createContractRouter<
-    TContract extends RouterContract,
-    // Inferred from the argument so extra keys land in the `never`
-    // intersection below and become unsatisfiable.
-    TProcedures extends ContractRouterRecord<
-      TContract,
-      TMeta
-    > = ContractRouterRecord<TContract, TMeta>,
-  >(
-    procedures: TProcedures &
-      Record<Exclude<keyof TProcedures, keyof TContract>, never>,
+  // Extra keys are caught by TypeScript's excess-property check, which only
+  // applies to an inline object literal. A record built in a variable first
+  // can smuggle extra keys past the compiler — checkContractConformance
+  // catches those at runtime.
+  return function createContractRouter<TContract extends RouterContract>(
+    procedures: ContractRouterRecord<TContract, TMeta>,
   ): ContractRouter<TContract, TMeta, TTransformer> {
     return t.router(
       procedures as unknown as TRPCRouterRecord,
@@ -453,7 +571,7 @@ export function checkContractConformance(
   }
 
   for (const key of Object.keys(record)) {
-    if (!(key in contract)) {
+    if (!Object.hasOwn(contract, key)) {
       violations.push(
         `${[...path, key].join('.')}: not declared in the contract`,
       );

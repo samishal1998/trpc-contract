@@ -185,30 +185,63 @@ function findRouters(
 function analyzeChain(
   expr: ts.Expression,
   notes: string[],
+  checker: ts.TypeChecker,
 ): ProcedureNode | null {
   let kind: ProcedureNode['type'] | undefined;
   let inputExpr: ts.Expression | undefined;
   let outputExpr: ts.Expression | undefined;
   let resolverExpr: ts.Expression | undefined;
   let cur: ts.Expression = expr;
-  while (
-    ts.isCallExpression(cur) &&
-    ts.isPropertyAccessExpression(cur.expression)
-  ) {
-    const name = cur.expression.name.text;
-    const arg = cur.arguments[0];
-    if (TERMINALS.has(name) && !kind) {
-      kind = name as ProcedureNode['type'];
-      resolverExpr = arg;
-    } else if (name === 'input' && arg) {
-      if (inputExpr) notes.push('multiple .input() calls; using the innermost');
-      inputExpr = arg;
-    } else if (name === 'output' && arg) {
-      if (outputExpr)
-        notes.push('multiple .output() calls; using the innermost');
-      outputExpr = arg;
+  let base: string | undefined;
+  const seen = new Set<ts.Node>();
+  for (;;) {
+    while (
+      ts.isCallExpression(cur) &&
+      ts.isPropertyAccessExpression(cur.expression)
+    ) {
+      const name = cur.expression.name.text;
+      const arg = cur.arguments[0];
+      if (TERMINALS.has(name) && !kind) {
+        kind = name as ProcedureNode['type'];
+        resolverExpr = arg;
+      } else if (name === 'input' && arg) {
+        if (inputExpr)
+          notes.push(
+            'TODO: multiple .input() calls — tRPC merges them, but only the innermost is used here; merge manually',
+          );
+        inputExpr = arg;
+        if (base) notes.push(`input inherited from base procedure '${base}'`);
+      } else if (name === 'output' && arg) {
+        if (outputExpr)
+          notes.push('multiple .output() calls; using the innermost');
+        outputExpr = arg;
+        if (base) notes.push(`output inherited from base procedure '${base}'`);
+      }
+      cur = cur.expression.expression;
     }
-    cur = cur.expression.expression;
+    // `withOrg.output(...).query(...)` — follow `withOrg` to its declaration
+    // so `.input()`/`.output()` set on a reusable base are not dropped.
+    // (`p.withOrg` via a namespace import too; `t.procedure` stops here
+    // because its declaration is a property, not a variable.)
+    const ref = ts.isIdentifier(cur)
+      ? cur
+      : ts.isPropertyAccessExpression(cur)
+        ? cur.name
+        : undefined;
+    if (!ref) break;
+    const sym = checker.getSymbolAtLocation(ref);
+    const decl = sym && resolveAlias(checker, sym).valueDeclaration;
+    if (
+      !decl ||
+      !ts.isVariableDeclaration(decl) ||
+      !decl.initializer ||
+      seen.has(decl)
+    ) {
+      break;
+    }
+    seen.add(decl);
+    base = cur.getText();
+    cur = decl.initializer;
   }
   if (!kind) return null;
   return {
@@ -250,7 +283,7 @@ function buildRouterNode(
 
 function buildEntry(value: ts.Expression, ctx: Ctx): ContractNode {
   const notes: string[] = [];
-  const proc = analyzeChain(value, notes);
+  const proc = analyzeChain(value, notes, ctx.checker);
   if (proc) return proc;
   if (isRouterCall(value)) {
     const lit = value.arguments[0];
@@ -400,6 +433,18 @@ function collectFreeIdentifiers(
   return out;
 }
 
+/**
+ * Render a top-level schema expression. One that lives outside the router
+ * file (an `.input()` on a base procedure in `./trpc`) is rendered in flatten
+ * mode: its imports are relative to *that* file and its locals are not
+ * importable, so inlining project source is the only output that compiles.
+ */
+function renderSchema(expr: ts.Expression, ctx: Ctx): string {
+  return expr.getSourceFile() === ctx.routerFile
+    ? renderExpr(expr, ctx)
+    : renderExpr(expr, { ...ctx, flatten: true });
+}
+
 function renderExpr(expr: ts.Expression, ctx: Ctx, depth = 0): string {
   const sf = expr.getSourceFile();
   const start = expr.getStart(sf);
@@ -495,9 +540,17 @@ function resolveReference(
       return null;
     }
     // flatten: try to inline the imported declaration.
-    return (
-      inlineDeclaration(id, sym, decl, ctx, depth) ?? keepImport(imported, ctx)
-    );
+    const inlined = inlineDeclaration(id, sym, decl, ctx, depth);
+    if (inlined !== null) return inlined;
+    if (
+      imported.module.startsWith('.') &&
+      id.getSourceFile() !== ctx.routerFile
+    ) {
+      ctx.warnings.push(
+        `relative import '${imported.module}' (from ${rel(id)}, not the router file) kept as-is — fix the path relative to the contract file`,
+      );
+    }
+    return keepImport(imported, ctx);
   }
 
   // Globals and ambient declarations (Number, Date, lib.d.ts) — leave alone.
@@ -547,7 +600,7 @@ function inlineDeclaration(
   return text;
 }
 
-function rel(decl: ts.Declaration): string {
+function rel(decl: ts.Node): string {
   return decl.getSourceFile().fileName.split('/').slice(-2).join('/');
 }
 
@@ -625,7 +678,7 @@ function printNode(
 
   let inputText: string;
   if (node.inputExpr) {
-    inputText = renderExpr(node.inputExpr, ctx);
+    inputText = renderSchema(node.inputExpr, ctx);
     if (inputLib !== 'zod') {
       notes.push(
         `input schema detected as '${inputLib}' — trpc-contract types expect zod; cast added, replace with a zod schema`,
@@ -638,7 +691,7 @@ function printNode(
 
   let outputText: string;
   if (node.outputExpr) {
-    outputText = renderExpr(node.outputExpr, ctx);
+    outputText = renderSchema(node.outputExpr, ctx);
     if (outputLib !== 'zod') {
       notes.push(
         `output schema detected as '${outputLib}' — trpc-contract types expect zod; cast added, replace with a zod schema`,

@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import {
   assertContractConformance,
+  c,
   checkContractConformance,
   type ContractRouter,
   createContractRouterFactory,
@@ -95,6 +96,163 @@ describe('createContractRouterFactory (compile-time)', () => {
         .output(contract.nested.deep.output)
         .query(() => ({ ok: true })),
     });
+  });
+});
+
+describe('extra keys via a variable', () => {
+  it('slip past the compiler but are caught by the runtime check', () => {
+    const record = {
+      deep: pub
+        .input(contract.nested.deep.input)
+        .output(contract.nested.deep.output)
+        .mutation(() => ({ ok: true })),
+      stray: pub.query(() => 1),
+    };
+    // No excess-property check on a non-literal — this compiles.
+    const router = createContractRouter<typeof contract.nested>(record);
+    expect(checkContractConformance(router, contract.nested)).toEqual([
+      'stray: not declared in the contract',
+    ]);
+  });
+
+  it('ignores Object.prototype names when matching keys', () => {
+    const router = t.router({ toString: pub.query(() => 1) });
+    expect(checkContractConformance(router, {})).toEqual([
+      'toString: not declared in the contract',
+    ]);
+  });
+});
+
+describe('builder (c)', () => {
+  const item = z.object({ id: z.string() });
+  const byOrg = c.input(z.object({ orgId: z.string() }));
+  const audit = { audit: true, tags: ['x'] } as const;
+
+  const built = defineContract({
+    list: byOrg.output(z.array(item)).query(),
+    remove: byOrg
+      .output(z.object({ ok: z.boolean() }))
+      .mutation()
+      .extraOptions(audit),
+    health: c.output(z.literal('ok')).query(),
+    flagged: c.output(z.number()).query().extraOptions({ audit: true }),
+    feed: c
+      .input(z.object({ topic: z.string() }))
+      .output(item)
+      .subscription(),
+    nested: { deep: c.output(z.number()).mutation() },
+  });
+  const plain = defineContract({
+    list: {
+      type: 'query',
+      input: z.object({ orgId: z.string() }),
+      output: z.array(item),
+    },
+    remove: {
+      type: 'mutation',
+      input: z.object({ orgId: z.string() }),
+      output: z.object({ ok: z.boolean() }),
+      ...audit,
+    },
+    health: { type: 'query', input: z.void(), output: z.literal('ok') },
+    // inline extras (no spread), as shown in the README:
+    flagged: {
+      type: 'query',
+      input: z.void(),
+      output: z.number(),
+      audit: true,
+    },
+    feed: {
+      type: 'subscription',
+      input: z.object({ topic: z.string() }),
+      output: item,
+    },
+    nested: { deep: { type: 'mutation', input: z.void(), output: z.number() } },
+  });
+
+  it('produces the same client types as the plain form', () => {
+    expectTypeOf<
+      inferRouterInputs<ContractRouter<typeof built>>
+    >().toEqualTypeOf<inferRouterInputs<ContractRouter<typeof plain>>>();
+    expectTypeOf<
+      inferRouterOutputs<ContractRouter<typeof built>>
+    >().toEqualTypeOf<inferRouterOutputs<ContractRouter<typeof plain>>>();
+    expectTypeOf<InferContractInputs<typeof built>>().toEqualTypeOf<
+      InferContractInputs<typeof plain>
+    >();
+    expectTypeOf<InferContractOutputs<typeof built>>().toEqualTypeOf<
+      InferContractOutputs<typeof plain>
+    >();
+    expectTypeOf(built.list.type).toEqualTypeOf<'query'>();
+    expectTypeOf(built.remove.audit).toEqualTypeOf<true>();
+  });
+
+  it('produces plain data equal to the literal form, keeping schema identity', () => {
+    expect({ ...built.remove }).toEqual({
+      type: 'mutation',
+      input: built.list.input,
+      output: built.remove.output,
+      audit: true,
+      tags: ['x'],
+    });
+    expect(built.remove.input).toBe(built.list.input); // shared base, same object
+    expect(Object.keys(built.health)).toEqual(['type', 'input', 'output']);
+  });
+
+  it('rejects builder-owned keys in extraOptions and a second .input()', () => {
+    // Type-level only: never called.
+    const _typeOnly = () => {
+      // @ts-expect-error `type` is owned by the builder
+      c.output(z.number()).query().extraOptions({ type: 'mutation' });
+      // @ts-expect-error a contract has one input
+      byOrg.input(z.string());
+      // @ts-expect-error terminals need an output first
+      byOrg.query();
+    };
+    expect(_typeOnly).toBeTypeOf('function');
+  });
+
+  it('works with createContractRouter and the conformance check', () => {
+    const router = createContractRouter<typeof built>({
+      list: pub
+        .input(built.list.input)
+        .output(built.list.output)
+        .query(() => []),
+      remove: pub
+        .input(built.remove.input)
+        .output(built.remove.output)
+        .mutation(() => ({ ok: true })),
+      health: pub
+        .input(built.health.input)
+        .output(built.health.output)
+        .query(() => 'ok' as const),
+      flagged: pub
+        .input(built.flagged.input)
+        .output(built.flagged.output)
+        .query(() => 1),
+      feed: pub.input(built.feed.input).subscription(async function* () {
+        yield { id: '1' };
+      }),
+      nested: createContractRouter<typeof built.nested>({
+        deep: pub
+          .input(built.nested.deep.input)
+          .output(built.nested.deep.output)
+          .mutation(() => 1),
+      }),
+    });
+    expect(() => assertContractConformance(router, built)).not.toThrow();
+  });
+
+  it('keeps extras through relaxContractOutputs', () => {
+    const relaxed = relaxContractOutputs(built, () => {});
+    expect(relaxed.remove.audit).toBe(true);
+    expect(relaxed.remove.input).toBe(built.remove.input);
+    // an un-extended builder entry keeps a working .extraOptions, carrying
+    // the relaxed output:
+    const extended = relaxed.health.extraOptions({ audit: true });
+    expect(extended.output).toBe(relaxed.health.output);
+    expect(extended.output).not.toBe(built.health.output);
+    expect(extended.audit).toBe(true);
   });
 });
 
@@ -293,6 +451,33 @@ describe('relaxContractOutputs', () => {
     const relaxed = relaxContractOutputs(strict, (v) => violations.push(v));
     relaxed.nested.deep.output.parse('nope');
     expect(violations[0]?.path).toBe('nested.deep');
+  });
+
+  it('handles schemas with async refinements (sync .parse() unaffected, see above)', async () => {
+    const violations: OutputViolation[] = [];
+    const relaxed = relaxContractOutputs(
+      defineContract({
+        a: {
+          type: 'query',
+          input: z.void(),
+          output: z.string().refine(async (s) => s === 'ok'),
+        },
+      }),
+      (v) => violations.push(v),
+    );
+    await expect(relaxed.a.output.parseAsync('ok')).resolves.toBe('ok');
+    await expect(relaxed.a.output.parseAsync('bad')).resolves.toBe('bad');
+    expect(violations.map((v) => v.path)).toEqual(['a']);
+
+    const router = t.router({
+      a: pub
+        .input(relaxed.a.input)
+        .output(relaxed.a.output)
+        .query(() => 'bad'),
+    });
+    await expect(
+      t.createCallerFactory(router)({ userId: 'u1' }).a(),
+    ).resolves.toBe('bad');
   });
 
   it('end to end: a drifted handler reports instead of throwing', async () => {

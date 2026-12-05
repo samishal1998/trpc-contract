@@ -120,6 +120,29 @@ export const usersContract = defineContract({
 });
 ```
 
+#### Builder form
+
+If you'd rather write entries the way you write tRPC procedures, `c` builds the same `{ type, input, output }` objects with the same chain. Both forms can be mixed in one contract:
+
+```ts
+import { c, defineContract } from 'trpc-contract';
+
+// Every step returns a new builder, so partial chains are reusable bases.
+const byOrg = c.input(z.object({ orgId: z.string() }));
+
+export const projectsContract = defineContract({
+  list: byOrg.output(z.array(projectSchema)).query(),
+  remove: byOrg.output(z.void()).mutation().extraOptions({ audit: true }),
+  health: c.output(z.literal('ok')).query(), // no .input() means z.void()
+  // the plain form still works side by side:
+  rename: { type: 'mutation', input: renameInput, output: projectSchema, audit: true },
+});
+```
+
+- `.extraOptions(extra)` gives the same result as `{ type, input, output, ...extra }`. It can't set `type`, `input` or `output`.
+- A contract entry has exactly one input, so `.input()` can only be called once. A query, mutation or subscription can only be built after `.output()`.
+- Schemas are stored as-is, so `.input(projectsContract.list.input)` on the server still passes the conformance check.
+
 Rules of thumb:
 
 - **Contracts describe the wire, nothing else.** No auth, no middleware, no HTTP concerns. One contract can back a mix of public and protected procedures.
@@ -150,7 +173,7 @@ export const thingsRouter = createContractRouter<typeof thingsContract>({
 The compiler rejects:
 
 - a contract entry you forgot to implement,
-- a procedure the contract doesn't declare,
+- a procedure the contract doesn't declare (when the record is written inline: TypeScript only checks for extra keys in an object literal, so extra keys in a record built in a variable first are caught by the conformance check instead),
 - `.query()` where the contract says `mutation` (and vice versa),
 - inputs, outputs, or handler return types whose static shape doesn't match.
 
@@ -298,6 +321,8 @@ const { code, warnings, procedures } = generateContractSource({
 
 `procedures` reports every procedure found with its detected schema library, so you can gate CI on e.g. "no `unknown` schemas". The generator needs `typescript` installed (it's an optional peer dependency, dev-time only). It's built on the stable TS compiler API — tsgo doesn't expose a stable AST API yet, though the generated file type-checks with either compiler.
 
+**Base procedures.** If `.input()` or `.output()` is set on a reusable base (`const withOrg = t.procedure.input(...)`, in the same file or imported from another one), the generator follows the base variable and picks the schema up, with a note on that entry. A schema from another file is always flattened, because its imports are relative to that file. If such a schema has a relative import that can't be inlined, you get a warning to fix the path. If both the base and the procedure call `.input()`, tRPC merges the two, but the generator only keeps the base's input and adds a TODO so you can merge them by hand.
+
 **Review before adopting.** The output is a starting point with explicit TODOs, not a finished source of truth — check every note, then wire the router through `createContractRouter` and add the conformance test.
 
 ## API
@@ -305,6 +330,7 @@ const { code, warnings, procedures } = generateContractSource({
 | Export | Kind | Purpose |
 | --- | --- | --- |
 | `defineContract(contract)` | function | Author a contract with literal types preserved |
+| `c` | builder | Chain-style entries: `c.input(i).output(o).query()` / `.mutation()` / `.subscription()`, then optional `.extraOptions(extra)` |
 | `createContractRouterFactory(t)` | function | Bind a contract-checked router builder to a tRPC instance (meta + transformer inferred from `t`) |
 | `assertContractConformance(router, contract)` | function | Throw with all violations if the built router doesn't conform |
 | `checkContractConformance(router, contract)` | function | Same walk, returns `string[]` of violations |
