@@ -150,6 +150,7 @@ export const projectsContract = defineContract({
 - `.extraOptions(extra)` gives the same result as `{ type, input, output, ...extra }`. It can't set `type`, `input` or `output`.
 - A contract entry has exactly one input, so `.input()` can only be called once. A query, mutation or subscription can only be built after `.output()`.
 - Schemas are stored as-is, so `.input(projectsContract.list.input)` on the server still passes the conformance check.
+- **Type-only entries:** call `.input<T>()` / `.output<T>()` with no schema and the entry gets `z.custom<T>()`, e.g. `c.input<GetUser>().output<User>().query()`. Clients get the types, but nothing is validated at runtime, so use real schemas at trust boundaries.
 
 Rules of thumb:
 

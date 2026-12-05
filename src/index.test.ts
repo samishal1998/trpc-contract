@@ -254,6 +254,46 @@ describe('builder (c)', () => {
     expect(extended.output).not.toBe(built.health.output);
     expect(extended.audit).toBe(true);
   });
+
+  it('accepts type-only input/output via generics (z.custom<T>())', () => {
+    type Q = { id: string };
+    type R = { name: string };
+    const typed = defineContract({
+      get: c.input<Q>().output<R>().query(),
+      ping: c.output<'pong'>().query(),
+      mixed: c
+        .input(z.object({ n: z.number() }))
+        .output<R>()
+        .mutation(),
+    });
+    type In = InferContractInputs<typeof typed>;
+    expectTypeOf<In['get']>().toEqualTypeOf<Q>();
+    expectTypeOf<In['mixed']>().toEqualTypeOf<{ n: number }>();
+    expectTypeOf(typed.ping.input).toEqualTypeOf<z.ZodVoid>();
+    type Out = InferContractOutputs<typeof typed>;
+    expectTypeOf<Out['get']>().toEqualTypeOf<R>();
+    expectTypeOf<Out['ping']>().toEqualTypeOf<'pong'>();
+    expectTypeOf<Out['mixed']>().toEqualTypeOf<R>();
+    // runtime: unvalidated passthrough
+    expect(typed.get.input.parse({ anything: 1 })).toEqual({ anything: 1 });
+    expect(typed.ping.input.parse(undefined)).toBeUndefined();
+
+    const router = createContractRouter<typeof typed>({
+      get: pub
+        .input(typed.get.input)
+        .output(typed.get.output)
+        .query(({ input }) => ({ name: input.id })),
+      ping: pub
+        .input(typed.ping.input)
+        .output(typed.ping.output)
+        .query(() => 'pong' as const),
+      mixed: pub
+        .input(typed.mixed.input)
+        .output(typed.mixed.output)
+        .mutation(() => ({ name: 'x' })),
+    });
+    expect(() => assertContractConformance(router, typed)).not.toThrow();
+  });
 });
 
 describe('client-side type synthesis', () => {

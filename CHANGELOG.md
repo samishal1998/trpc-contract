@@ -4,6 +4,12 @@ Notable changes to `trpc-contract`. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-05
+
+### Added
+
+- `c.input<T>()` and `.output<T>()` can be called without a schema. The entry then holds `z.custom<T>()`: clients get the types, but values are not validated at runtime. New exported type: `TypeOnlySchema<T>`.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added
@@ -55,7 +61,8 @@ Notable changes to `trpc-contract`. The format follows [Keep a Changelog](https:
   - `relaxContractOutputs`
   - the contract generator (`trpc-contract/generate`), with the `trpc-contract generate` CLI command
 
-[Unreleased]: https://github.com/samishal1998/trpc-contract/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/samishal1998/trpc-contract/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/samishal1998/trpc-contract/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/samishal1998/trpc-contract/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/samishal1998/trpc-contract/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/samishal1998/trpc-contract/compare/d2fa6f1...v0.1.1

@@ -98,7 +98,15 @@ export interface ContractBuilderWithOutput<
   subscription(): BuiltProcedureContract<'subscription', TInput, TOutput>;
 }
 
+/**
+ * A schema declared only by type (`c.input<T>()`): `z.custom<T>()`, which
+ * accepts any value at runtime. Use a real schema where validation matters.
+ */
+export type TypeOnlySchema<T> = z.ZodCustom<T, T>;
+
 export interface ContractBuilderWithInput<TInput extends z.ZodType> {
+  /** No schema: typed as `T`, not validated (`z.custom<T>()`). */
+  output<T>(): ContractBuilderWithOutput<TInput, TypeOnlySchema<T>>;
   output<TOutput extends z.ZodType>(
     schema: TOutput,
   ): ContractBuilderWithOutput<TInput, TOutput>;
@@ -106,10 +114,13 @@ export interface ContractBuilderWithInput<TInput extends z.ZodType> {
 
 export interface ContractBuilder {
   /** A contract has exactly one input, so `.input()` is offered once. */
+  /** No schema: typed as `T`, not validated (`z.custom<T>()`). */
+  input<T>(): ContractBuilderWithInput<TypeOnlySchema<T>>;
   input<TInput extends z.ZodType>(
     schema: TInput,
   ): ContractBuilderWithInput<TInput>;
-  /** Skipping `.input()` means `z.void()`. */
+  /** Skipping `.input()` means `z.void()`. No schema: see `input<T>()`. */
+  output<T>(): ContractBuilderWithOutput<z.ZodVoid, TypeOnlySchema<T>>;
   output<TOutput extends z.ZodType>(
     schema: TOutput,
   ): ContractBuilderWithOutput<z.ZodVoid, TOutput>;
@@ -159,9 +170,11 @@ function withOutput<TInput extends z.ZodType, TOutput extends z.ZodType>(
  * the server still passes {@link assertContractConformance}.
  */
 export const c: ContractBuilder = {
-  input: (input) => ({ output: (output) => withOutput(input, output) }),
-  output: (output) => withOutput(z.void(), output),
-};
+  input: (input: z.ZodType = z.custom()) => ({
+    output: (output: z.ZodType = z.custom()) => withOutput(input, output),
+  }),
+  output: (output: z.ZodType = z.custom()) => withOutput(z.void(), output),
+} as ContractBuilder;
 
 // ---------------------------------------------------------------------------
 // Procedure / record / router type derivation

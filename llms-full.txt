@@ -42,6 +42,7 @@ export const todosContract = defineContract({
 The `c` builder:
 
 - `c.input(schema)` → `.output(schema)` → `.query()` / `.mutation()` / `.subscription()`. `c.output(schema)` skips the input, which becomes `z.void()`.
+- `c.input<T>()` / `.output<T>()` with no argument store `z.custom<T>()`: typed as `T`, but any value passes at runtime (no validation). Mix freely with real schemas, e.g. `c.input(idSchema).output<User>().query()`.
 - Each step returns a new immutable builder, so partial chains can be shared like tRPC base procedures.
 - `.input()` can only be called once (there is no merging). The terminal methods exist only after `.output()`.
 - A terminal returns a plain `{ type, input, output }` object holding the exact schema objects that were passed in.
