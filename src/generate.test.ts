@@ -102,33 +102,83 @@ describe('generateContractSource (flatten mode)', () => {
   });
 });
 
-describe('generated contract compiles', () => {
+/** Write `code` next to the fixtures, type-check it, return its diagnostics. */
+const written: string[] = [];
+afterAll(() => {
+  for (const f of written) unlinkSync(f);
+});
+function diagnosticsFor(code: string, name: string): string[] {
   const genPath = fileURLToPath(
-    new URL('./__fixtures__/generated-preserve.gen.ts', import.meta.url),
+    new URL(`./__fixtures__/${name}.gen.ts`, import.meta.url),
   );
-  afterAll(() => unlinkSync(genPath));
+  writeFileSync(genPath, code);
+  written.push(genPath);
+  const program = ts.createProgram([genPath], {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    strict: true,
+    skipLibCheck: true,
+    noEmit: true,
+  });
+  return ts
+    .getPreEmitDiagnostics(program)
+    .filter((d) => d.file?.fileName.endsWith(`${name}.gen.ts`))
+    .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+}
 
+describe('generated contract compiles', () => {
   it('produces a file with no syntax or semantic errors', () => {
+    // z.unknown() TODO placeholders are valid zod; the file must compile
+    // exactly as generated.
     const { code } = generateContractSource({
       file: FIXTURE,
       packageName: '../index',
     });
-    // Strip TODO placeholders' unknown-ness from the compile gate? No —
-    // z.unknown() is valid zod; the file must compile exactly as generated.
-    writeFileSync(genPath, code);
-    const program = ts.createProgram([genPath], {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      strict: true,
-      skipLibCheck: true,
-      noEmit: true,
-    });
-    const diagnostics = ts
-      .getPreEmitDiagnostics(program)
-      .filter((d) => d.file?.fileName.endsWith('generated-preserve.gen.ts'))
-      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
-    expect(diagnostics).toEqual([]);
+    expect(diagnosticsFor(code, 'generated-preserve')).toEqual([]);
+  });
+});
+
+describe('base procedures (.input() on a reusable base)', () => {
+  const result = generateContractSource({
+    file: fileURLToPath(
+      new URL('./__fixtures__/base-router.ts', import.meta.url),
+    ),
+    packageName: '../index',
+  });
+
+  it('picks up the input from a base in the same file', () => {
+    expect(result.code).toContain('teamId: z.string()');
+    expect(result.code).toContain(
+      "input inherited from base procedure 'withTeam'",
+    );
+  });
+
+  it('inlines a base input from another file, locals included', () => {
+    // `orgId` is a non-exported const in base-procedures.ts — inlined, not imported.
+    expect(result.code).toContain('orgId: z.string().min(1)');
+    expect(result.code).not.toContain('base-procedures');
+  });
+
+  it('follows a base reached through a namespace import', () => {
+    expect(result.code).toContain(
+      "input inherited from base procedure 'base.paged'",
+    );
+    expect(result.code).toContain('withPage({ q: z.string() })');
+  });
+
+  it("warns when a base's relative import is kept", () => {
+    expect(result.warnings.join('\n')).toMatch(
+      /relative import '\.\/shared-schemas' \(from .*base-procedures\.ts/,
+    );
+  });
+
+  it('still notes multiple .input() calls across procedure and base', () => {
+    expect(result.code).toContain('multiple .input() calls');
+  });
+
+  it('compiles', () => {
+    expect(diagnosticsFor(result.code, 'generated-base')).toEqual([]);
   });
 });
 
