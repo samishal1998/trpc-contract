@@ -9,7 +9,11 @@
     "verbatimModuleSyntax": true,
     "isolatedModules": true,
     "skipLibCheck": true,
-    "noEmit": true
+    "noEmit": true,
+    "paths": {
+      "trpc-contract": ["./src/index.ts"],
+      "trpc-contract/generate": ["./src/generate.ts"]
+    }
   },
-  "include": ["src", "tsdown.config.ts"]
+  "include": ["src", "examples", "tsdown.config.ts", "vitest.config.ts"]
 }

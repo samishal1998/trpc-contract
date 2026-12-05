@@ -1,0 +1,32 @@
+# trpc-contract
+
+> Contract-first routers for tRPC v11. Procedures are declared as data (`{ type, input, output }` with zod schemas) in a shared contract. The server is type-checked against the contract with `createContractRouterFactory(t)`, and clients get a real tRPC router type from `ContractRouter<typeof contract>` without importing server code. Peer dependencies: `@trpc/server@^11`, `zod@^4` (and optionally `typescript` for the generator).
+
+Key rules for writing code with this package:
+
+- Contracts describe wire shape only. Auth, middleware and meta stay on the tRPC procedures.
+- On the server, always pass the contract's own schema objects: `.input(contract.x.input).output(contract.x.output)`. The conformance check compares them by reference.
+- Never call `.output()` on a subscription procedure. The contract's `output` for a subscription is the shape of each yielded event.
+- Always pass the contract type explicitly: `createContractRouter<typeof contract>({...})`.
+- `ContractRouter<C, Meta?, TTransformer?>` defaults to `TTransformer = true` (for superjson and similar). Use `false` when the server has no transformer.
+- Add one `assertContractConformance(router, contract)` test per root router.
+- The full reference, written for LLMs, is in `llms-full.txt`, which is also published in the npm package at `node_modules/trpc-contract/llms-full.txt`.
+
+## Docs
+
+- [Full LLM reference](https://raw.githubusercontent.com/samishal1998/trpc-contract/main/llms-full.txt): every export with its signature, rules, patterns and pitfalls in one file
+- [README](https://raw.githubusercontent.com/samishal1998/trpc-contract/main/README.md): why the package exists, a quick start, the guide (defining contracts, the builder, the server, conformance, relaxed outputs, clients, migration, the generator) and the API table
+- [Recipes and troubleshooting](https://raw.githubusercontent.com/samishal1998/trpc-contract/main/docs/recipes.md): project layout, superjson, TanStack Query, subscriptions, extra options, testing, CI gates, and a table of errors and fixes
+
+## Examples
+
+- [Basic contract](https://raw.githubusercontent.com/samishal1998/trpc-contract/main/examples/basic/contract.ts): builder and plain forms, nesting, a subscription, extra options, relaxed outputs
+- [Basic server](https://raw.githubusercontent.com/samishal1998/trpc-contract/main/examples/basic/server.ts): `createContractRouterFactory`, auth middleware, a subscription generator, a nested router
+- [Basic client](https://raw.githubusercontent.com/samishal1998/trpc-contract/main/examples/basic/client.ts): a `ContractRouter` client with no server imports
+- [Basic test](https://raw.githubusercontent.com/samishal1998/trpc-contract/main/examples/basic/basic.test.ts): conformance, type assertions, an HTTP round trip
+- [Migration client types](https://raw.githubusercontent.com/samishal1998/trpc-contract/main/examples/migration/client-types.ts): `ExtendRouter` over a legacy `AppRouter`
+
+## Optional
+
+- [Source: core](https://raw.githubusercontent.com/samishal1998/trpc-contract/main/src/index.ts): types, the builder, the router factory, conformance, relaxed outputs
+- [Source: generator](https://raw.githubusercontent.com/samishal1998/trpc-contract/main/src/generate.ts): the TypeScript compiler API scanner behind `trpc-contract generate`

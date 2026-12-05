@@ -1,0 +1,254 @@
+# trpc-contract: full reference for LLMs
+
+> Contract-first routers for tRPC v11. You declare procedures as data in a shared contract. The server implementation is type-checked against it, and clients get a real tRPC router type synthesized from the contract, with no server imports. It is still plain tRPC: procedures, middleware, context and adapters are unchanged.
+
+Package: `trpc-contract` (ESM and CJS). Entry points: `trpc-contract` (core) and `trpc-contract/generate` (generator, which needs `typescript`). CLI: `trpc-contract generate`.
+Peer dependencies: `@trpc/server@^11`, `zod@^4`, and `typescript@^5.5` (optional, generator only). At runtime the core only imports `zod`.
+
+## Mental model
+
+1. A **contract** is a nested object. Each leaf is `{ type: 'query' | 'mutation' | 'subscription', input: ZodType, output: ZodType }`. A nested object is a sub-router.
+2. The **server** builds routers with `createContractRouter<typeof contract>({...})`. The compiler rejects missing keys, extra keys (in inline object literals), the wrong kind, and mismatched input, output or handler types.
+3. The **runtime check** `assertContractConformance(router, contract)` catches what types can't: lookalike schemas (it compares by reference), a missing `.output()`, and keys that are mounted but undeclared or declared but unmounted.
+4. The **client** uses `ContractRouter<typeof contract>` anywhere it would have used `typeof appRouter`.
+
+## Defining contracts
+
+```ts
+import { c, defineContract } from 'trpc-contract';
+import { z } from 'zod';
+
+const byId = c.input(z.object({ id: z.string() })); // reusable partial chain
+
+export const todosContract = defineContract({
+  // builder form
+  get: byId.output(todoSchema).query(),
+  toggle: byId.output(todoSchema).mutation(),
+  health: c.output(z.literal('ok')).query(),            // no .input() → z.void()
+  changes: c.output(eventSchema).subscription(),        // output = ONE event
+  reset: c.output(z.void()).mutation().extraOptions({ audit: true }),
+  // plain form, mixed freely
+  create: {
+    type: 'mutation',
+    input: z.object({ title: z.string(), done: z.boolean().default(false) }),
+    output: todoSchema,
+    audit: true, // extra fields are allowed and ignored by the library
+  },
+  // nesting = sub-router
+  admin: { purge: c.output(z.number()).mutation() },
+});
+```
+
+The `c` builder:
+
+- `c.input(schema)` → `.output(schema)` → `.query()` / `.mutation()` / `.subscription()`. `c.output(schema)` skips the input, which becomes `z.void()`.
+- Each step returns a new immutable builder, so partial chains can be shared like tRPC base procedures.
+- `.input()` can only be called once (there is no merging). The terminal methods exist only after `.output()`.
+- A terminal returns a plain `{ type, input, output }` object holding the exact schema objects that were passed in.
+- `.extraOptions(extra)` returns `{ type, input, output, ...extra }`. `extra` can't contain `type`, `input` or `output`. The method is non-enumerable, so spreading an entry never copies it.
+
+Wire semantics:
+
+- `input` types use `z.input` (what clients send before parsing). A field with `.default()` is optional on the wire.
+- `output` types use `z.output` (what clients receive after parsing).
+- For a subscription, `output` is the per-event shape, not `AsyncIterable`.
+
+## Server
+
+```ts
+import { initTRPC } from '@trpc/server';
+import { createContractRouterFactory } from 'trpc-contract';
+
+const t = initTRPC.context<Ctx>().meta<Meta>().create({ transformer: superjson });
+export const createContractRouter = createContractRouterFactory(t); // Meta + transformer inferred from t
+
+export const todosRouter = createContractRouter<typeof todosContract>({
+  get: publicProcedure
+    .input(todosContract.get.input)
+    .output(todosContract.get.output)
+    .query(({ input }) => db.todos.get(input.id)),
+  toggle: authedProcedure // any base or middleware
+    .input(todosContract.toggle.input)
+    .output(todosContract.toggle.output)
+    .mutation(({ input }) => db.todos.toggle(input.id)),
+  changes: publicProcedure
+    .input(todosContract.changes.input)
+    .subscription(async function* () { yield { id: '1' } }), // NO .output() here
+  admin: createContractRouter<typeof todosContract.admin>({ /* ... */ }),
+  // ...
+});
+```
+
+Rules:
+
+- Always write the contract type argument. Without it, every entry fails with "not assignable to type 'never'". An undeclared key in an inline record fails with "Object literal may only specify known properties".
+- Pass the contract's own schema objects (`contract.x.input`, `contract.x.output`). Never rewrite a schema inline.
+- Never call `.output()` on a subscription. tRPC v11 reports "Subscription output could not be inferred".
+- Extra keys are a compile error only in an inline object literal. A record built in a variable first skips that check, so the runtime conformance check reports the extra key instead.
+- A contract router is an ordinary tRPC router. It mounts in `t.router({...})`, works with `createCallerFactory`, and works with every adapter.
+
+## Conformance (runtime)
+
+```ts
+import { assertContractConformance, checkContractConformance } from 'trpc-contract';
+
+test('appRouter conforms', () => assertContractConformance(appRouter, appContract)); // throws an aggregated Error
+const violations: string[] = checkContractConformance(appRouter, appContract);    // [] when ok
+```
+
+Possible violation messages, where `<path>` is a dotted path such as `admin.purge`:
+
+- `<path>: not declared in the contract`
+- `<path>: declared in the contract but not mounted`
+- `<path>: expected a procedure, found a router`
+- `<path>: not a router or procedure record` (the contract nests a sub-contract here, but the router doesn't)
+- `<path>: contract says 'query', procedure is 'mutation'`
+- `<path>: .input() is missing or is not the contract's schema object`
+- `<path>: .output() is missing or is not the contract's schema object` (not checked for subscriptions)
+
+To check only part of a router, pass the sub-router: `checkContractConformance(appRouter._def.record.billing, billingContract)`.
+
+## Relaxed output validation
+
+```ts
+export const todosContract = relaxContractOutputs(
+  defineContract({ ... }),
+  (v) => logger.warn({ path: v.path, issues: v.error.issues }, 'output drift'), // OutputViolation { path, error, value }
+);
+```
+
+- On success, the real schema still runs (defaults, transforms) and the parsed value is returned.
+- On failure, `onViolation` is called (by default `console.error`) and the raw value is passed through, so the request doesn't turn into a 500.
+- Schemas with async refinements work. Sync `.parse()` still works for sync schemas; async schemas need `parseAsync`, which tRPC already uses.
+- Inputs are never relaxed, and the types are unchanged.
+- Wrap the contract where it is defined, so the server, the client and the conformance test all use the same wrapped schema objects.
+- Extra fields and builder `.extraOptions` survive the wrapping.
+
+## Client
+
+```ts
+import { createTRPCClient, httpBatchLink } from '@trpc/client';
+import type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
+import type { ContractRouter } from 'trpc-contract';
+import type { appContract } from '@acme/contracts';
+
+type AppRouter = ContractRouter<typeof appContract>;                    // server uses superjson or similar
+// type AppRouter = ContractRouter<typeof appContract, unknown, false>; // server has NO transformer
+const client = createTRPCClient<AppRouter>({ links: [httpBatchLink({ url, transformer: superjson })] });
+type Inputs = inferRouterInputs<AppRouter>;
+type Outputs = inferRouterOutputs<AppRouter>;
+```
+
+- `ContractRouter<TContract, TMeta = unknown, TTransformer extends boolean = true>`.
+- If `TTransformer` doesn't match the server, nothing errors, but output types are wrong (`Date` vs `string`). With `true`, `httpBatchLink` requires a `transformer` option.
+- It works with `@trpc/tanstack-react-query`: `createTRPCContext<AppRouter>()`.
+- To get types without going through tRPC, use `InferContractInputs<typeof c>` / `InferContractOutputs<typeof c>`, which give nested maps of `z.input` / `z.output`.
+
+## Incremental migration (client types)
+
+```ts
+import type { ContractRouter, ExtendRouter, RouterRecordOf } from 'trpc-contract';
+import type { AppRouter } from '../server/root'; // legacy, temporary
+
+type Migrated = ExtendRouter<AppRouter, { billing: ContractRouter<typeof billingContract> }>;
+// nested override:
+type Migrated2 = ExtendRouter<AppRouter, {
+  admin: ExtendRouter<RouterRecordOf<AppRouter>['admin'], { users: ContractRouter<typeof usersContract> }>;
+}>;
+```
+
+- Patch keys replace or add top-level slices. Root types (ctx, errorShape, transformer) come from the base and apply to every slice.
+- Patch values can be router types, procedures or plain records.
+- When every slice is converted, use `ContractRouter<typeof appContract>` and drop the server import.
+
+## Generator
+
+```sh
+trpc-contract generate <routerFile> [--router <name>] [--flatten] [--allow <pattern>]... [--out <file>] [--tsconfig <path>] [--package <name>]
+```
+
+```ts
+import { generateContractSource } from 'trpc-contract/generate';
+const { code, warnings, procedures } = generateContractSource({
+  file: 'src/server/routers/things.ts', // required
+  routerName: 'thingsRouter',           // optional; default: every router in the file
+  flatten: true,                        // optional; default false
+  allowImports: ['@prisma/client'],     // optional; kept as imports even when flattening
+  // tsconfigPath, packageName: optional
+});
+// procedures: { path, kind, inputLib, outputLib: 'zod' | 'standard-schema' | 'unknown' | 'none', notes }[]
+```
+
+What it does:
+
+- Finds `*router*({...})` calls at the top level of a file. It follows nested routers, sub-routers referenced by identifier, and base procedures (`const withOrg = t.procedure.input(...)`, including ones imported from another file or used through a namespace).
+- A missing `.input()` becomes `z.void()`. A missing `.output()` becomes `z.unknown()` plus a TODO comment with the inferred return type.
+- Non-zod schemas are cast with `as unknown as z.ZodType` and get a note.
+- Default mode keeps imports, warns about relative paths, and always inlines schemas declared locally in the router file.
+- `--flatten` inlines `const` schemas from project source. Functions, classes and enums stay as imports, with a warning. `--allow` keeps matching modules as imports (exact match, or a trailing `*`).
+- Schemas taken from a base procedure in another file are always flattened.
+- When both a base and a procedure call `.input()`, the generator adds a TODO to merge them by hand.
+
+Review every TODO and warning before adopting the generated contract.
+
+## All exports
+
+From `trpc-contract`:
+
+- Functions:
+  - `defineContract`
+  - `c`
+  - `createContractRouterFactory`
+  - `assertContractConformance`
+  - `checkContractConformance`
+  - `relaxContractOutputs`
+- Contract types:
+  - `ContractType`
+  - `ProcedureContract`
+  - `RouterContract`
+  - `OutputViolation`
+- Builder types:
+  - `ExtraOptions`
+  - `ProcedureContractOf`
+  - `BuiltProcedureContract`
+  - `ContractBuilder`
+  - `ContractBuilderWithInput`
+  - `ContractBuilderWithOutput`
+- Router and inference types:
+  - `ProcedureFor`
+  - `ContractRouterRecord`
+  - `ContractRouter`
+  - `InferContractInputs`
+  - `InferContractOutputs`
+  - `ExtendRouter`
+  - `RouterRecordOf`
+  - `RouterRootTypesOf`
+
+From `trpc-contract/generate`:
+
+- Functions: `generateContractSource`
+- Types:
+  - `GenerateOptions`
+  - `GenerateResult`
+  - `ProcedureReport`
+  - `SchemaLib`
+
+## Common mistakes and fixes
+
+| Symptom | Fix |
+| --- | --- |
+| "not assignable to type 'never'" on every entry | Add the type argument: `createContractRouter<typeof contract>` |
+| "Object literal may only specify known properties" naming a key | The key isn't in the contract |
+| "Subscription output could not be inferred" (often with "No overload matches this call") | Remove `.output()` from the subscription |
+| "'MutationProcedure<...>' is not assignable to 'QueryProcedure<...>'" | Use the verb the contract declares |
+| Client sees `string` instead of `Date`, or `httpBatchLink` demands a transformer | Make `ContractRouter`'s third argument match the server's transformer |
+| Conformance says ".input() ... is not the contract's schema object" | Use `contract.x.input` itself, and the same relaxed or strict contract everywhere |
+| Conformance says ".output() is missing" | Add `.output(contract.x.output)` to the query or mutation |
+| Conformance says "not declared in the contract", but it compiled | The record was built in a variable; remove the key or declare it |
+
+## What it does not do
+
+- No OpenAPI or REST.
+- No auth or middleware declarations in contracts.
+- Zod only (the types use `z.input` / `z.output`).
+- No runtime layer beyond tRPC's own parsing, except the opt-in `relaxContractOutputs`.
